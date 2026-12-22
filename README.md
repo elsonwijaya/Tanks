@@ -12,20 +12,34 @@ Tanks is a turn-based artillery game inspired by classics like Worms. Players co
 - Scoreboard and multi-level progression
 
 
-## How to Run
-### Prerequisites
-- **Java JDK 8+** must be installed ([download here](https://adoptopenjdk.net/)).
+## Install and Play
+Download the file for your computer from the [latest release](https://github.com/elsonwijaya/Tanks/releases/latest). You don't need Java.
 
-### Steps
-1. **Open a terminal/command prompt** and navigate to the project directory:
-   ```sh
-   cd path/to/Tanks
-   ```
-2. **Run the game using Gradle Wrapper:**
-   ```sh
-   .\gradlew run
-   ```
-   
+| Computer | File ending in |
+| --- | --- |
+| Windows 10/11 | `-windows.exe` |
+| Mac with an M-series chip | `-mac-apple-silicon.dmg` |
+| Mac with an Intel chip | `-mac-intel.dmg` |
+| Ubuntu 22.04 or later | `-linux.deb` |
+
+The installers aren't signed, so your computer warns you the first time:
+- **Windows**: click **More info**, then **Run anyway**.
+- **Mac**: drag Tanks to Applications and open it once. When it's blocked, go to **System Settings > Privacy & Security** and click **Open Anyway**.
+
+## Run from Source
+You need [JDK 21](https://adoptium.net/). In the project folder:
+```sh
+./gradlew run        # play (on Windows: .\gradlew run)
+./gradlew installer  # build an installer for the OS you're on, in build/package/installer
+```
+Building the installer also needs [WiX 3.14](https://github.com/wixtoolset/wix3/releases) on Windows, or `fakeroot` on Linux.
+
+### Release a new version
+1. Change `appVersion` in `gradle.properties` and merge it.
+2. Tag that commit with the same version and push the tag: `git tag v1.0.0 && git push origin v1.0.0`.
+
+GitHub Actions then builds and tests all four installers and publishes them as a release.
+
 ## Gameplay
 - Each player controls a tank, taking turns to move, aim, and fire.
 - Adjust your turret angle and power to hit enemy tanks.

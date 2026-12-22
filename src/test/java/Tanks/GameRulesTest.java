@@ -178,13 +178,60 @@ class GameRulesTest {
     @Test
     void everyLevelReachesTheBottomOfTheWindow() {
         for (String level : new String[]{"level1.txt", "level2.txt", "level3.txt"}) {
-            app.loadLevel(level);
-            app.smoothing(App.layoutScaled);
-            app.smoothing(App.layoutScaled);
+            app.buildTerrain(level);
             assertTrue(App.layoutScaled.length >= App.HEIGHT, level);
             for (int x = 0; x < App.WIDTH; x++) {
                 assertEquals('X', App.layoutScaled[App.HEIGHT - 1][x], level + " column " + x);
             }
         }
+    }
+
+    private long dirt() {
+        long total = 0;
+        for (int x = 0; x < App.scaledWidth; x++) {
+            total += App.HEIGHT - App.surfaceAt(x);
+        }
+        return total;
+    }
+
+    @Test
+    void shotsBelowACliffBringItDown() {
+        app.buildTerrain("level1.txt");
+        for (int x : new int[]{575, 560, 580, 570}) {
+            shell(x, App.surfaceAt(x) + 3, 0, 0, a).explode();
+        }
+        for (int x = 480; x < 640; x++) {
+            int step = Math.abs(App.surfaceAt(x) - App.surfaceAt(x - 1));
+            assertTrue(step <= Terrain.MAX_SLOPE + 2, "step of " + step + " at column " + x);
+        }
+    }
+
+    @Test
+    void slideMovesDirtWithoutLosingIt() {
+        for (int x = 400; x < 500; x++) { // A plateau with sheer sides
+            for (int y = 250; y < GROUND; y++) {
+                App.layoutScaled[y][x] = 'X';
+            }
+        }
+        long before = dirt();
+        Terrain.settleCrater(App.layoutScaled, 390, 410);
+        assertTrue(Math.abs(dirt() - before) < 60, "dirt changed by " + (dirt() - before));
+        assertEquals(250, App.surfaceAt(480), "the far side was not touched");
+        assertEquals(150, App.surfaceAt(500) - App.surfaceAt(499), "the far cliff still stands");
+    }
+
+    @Test
+    void slidingDirtLiftsTanksAndTrees() {
+        b.x = 395; // At the foot of a cliff
+        App.layoutScaled[GROUND - 1][392] = 'T';
+        for (int x = 400; x < 500; x++) {
+            for (int y = 200; y < GROUND; y++) {
+                App.layoutScaled[y][x] = 'X';
+            }
+        }
+        shell(415, 230, 0, 0, a).explode();
+        assertTrue(App.surfaceAt(395) < GROUND, "dirt slid down");
+        assertTrue(b.getTankY() + App.CELLHEIGHT <= App.surfaceAt(395), "tank is buried");
+        assertEquals('T', App.layoutScaled[App.surfaceAt(392) - 1][392]);
     }
 }

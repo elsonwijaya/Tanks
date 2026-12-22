@@ -48,8 +48,6 @@ public class Projectile{
     public static final float SHELL_RADIUS = 3;
     /** How long the explosion stays on screen, in frames. */
     public static final int EXPLOSION_FRAMES = 10;
-    /** How far past the crater the rim is rounded off, in pixels. */
-    private static final int RIM = 8;
     
     /**
      * The constructor of the Projectile Class
@@ -184,7 +182,7 @@ public class Projectile{
     }
     
     /**
-     * Digs a round crater, lets the terrain above it drop, and rounds off the rim
+     * Digs a round crater, lets the terrain above it drop and the sides slide in
      */
     public void destroyTerrain() {
         char[][] map = App.layoutScaled;
@@ -203,8 +201,10 @@ public class Projectile{
             dropColumn(x);
         }
 
-        roundRim(Math.max(0, centreX - explosionRadius - RIM), Math.min(width - 1, centreX + explosionRadius + RIM));
-        handleTrees(0, width - 1, 0, map.length - 1);
+        Terrain.settleCrater(map, Math.max(0, centreX - explosionRadius), Math.min(width - 1, centreX + explosionRadius));
+        for (Tank tank : App.tanks) {
+            tank.liftOntoGround();
+        }
     }
 
     /**
@@ -218,57 +218,6 @@ public class Projectile{
             if (ch != ' ') {
                 map[y][x] = ' ';
                 map[bottom--][x] = ch;
-            }
-        }
-    }
-
-    /**
-     * Rounds off sharp edges by averaging the surface height over neighbouring columns.
-     * It only ever removes terrain, so it cannot bury a tank.
-     */
-    private void roundRim(int minX, int maxX) {
-        char[][] map = App.layoutScaled;
-        int width = map[0].length;
-        int reach = RIM / 2;
-        int[] surface = new int[width];
-        for (int x = Math.max(0, minX - reach); x <= Math.min(width - 1, maxX + reach); x++) {
-            surface[x] = App.surfaceAt(x);
-        }
-        for (int x = minX; x <= maxX; x++) {
-            int sum = 0;
-            int count = 0;
-            for (int i = Math.max(0, x - reach); i <= Math.min(width - 1, x + reach); i++) {
-                sum += surface[i];
-                count++;
-            }
-            for (int y = surface[x]; y < Math.min(map.length, sum / count); y++) {
-                map[y][x] = ' ';
-            }
-        }
-    }
-
-    private void handleTrees(int minX, int maxX, int minY, int maxY) {
-        for (int x = minX; x <= maxX; x++) {
-            int groundY = -1;
-            boolean hasTree = false;
-            int treeY = -1;
-
-            // Find highest tree and ground level in this column
-            for (int y = 0; y < App.layoutScaled.length; y++) {
-                if (App.layoutScaled[y][x] == 'T') {
-                    hasTree = true;
-                    treeY = y;
-                }
-                if (App.layoutScaled[y][x] == 'X') {
-                    groundY = y;
-                    break;
-                }
-            }
-
-            // If there's a tree and ground, place tree on ground
-            if (hasTree && groundY > 0) {
-                App.layoutScaled[treeY][x] = ' ';
-                App.layoutScaled[groundY - 1][x] = 'T';
             }
         }
     }

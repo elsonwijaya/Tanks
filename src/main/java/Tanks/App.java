@@ -1,6 +1,5 @@
 package Tanks;
 
-import org.checkerframework.checker.units.qual.A;
 import processing.core.PApplet;
 import processing.core.PImage;
 import processing.core.PConstants;
@@ -109,13 +108,12 @@ public class App extends PApplet {
     public static java.util.List<Tank> tanksCopy = new ArrayList<>(); // For tracking player scores
     public HashMap<Character, Integer> playerScores = new HashMap<>(); // Keeps player scores
     public static Tank currentTank;
-    private int currentTurnIndex = 0;
+    private boolean turnEnding = false; // The shot is over, but tanks may still be falling
     //Projectile
     /**
      * variable to store Projectile objects
      */
     public static java.util.List<Projectile> projectiles = new ArrayList<>();
-    private Projectile currentProjectile;
     //Wind
     private int windRandom = random.nextInt(71) - 35;
     //Level and game
@@ -228,7 +226,7 @@ public class App extends PApplet {
             smoothing(layoutScaled);
             putTree();
             initializeTanks();
-            currentTank = tanks.get(currentTurnIndex);
+            currentTank = tanks.get(0);
         } catch (Exception e) {
             System.err.println("Failed to load game configuration: " + e.getMessage());
             exit(); // Exit if critical resources can't be loaded
@@ -328,10 +326,10 @@ public class App extends PApplet {
             }
         }
 
-        height = layout.length;
-
         scaledWidth = width * CELLSIZE;
-        scaledHeight = height * CELLHEIGHT;
+        // The terrain has to reach the bottom of the window. Otherwise a deep crater opens a
+        // sheer hole to the bottom of the screen.
+        scaledHeight = Math.max(HEIGHT, layout.length * CELLHEIGHT);
 
         layoutScaled = new char[scaledHeight][scaledWidth]; // Create a new scaled terrain array
 
@@ -355,6 +353,19 @@ public class App extends PApplet {
     }
 
     /**
+     * Finds the surface of the terrain in a column
+     * @return the row of the highest terrain pixel, or the height of the map if there is none
+     */
+    public static int surfaceAt(int x) {
+        for (int y = 0; y < layoutScaled.length; y++) {
+            if (layoutScaled[y][x] == 'X') {
+                return y;
+            }
+        }
+        return layoutScaled.length;
+    }
+
+    /**
      * Given an unsmoothed version of the terrain, by moving average, the method smoothes the terrain
      * by iterating through each column pixel of the unsmoothed array and counts the average height
      * of the next 32 pixels. The average height of that iteration is then assigned to that column.
@@ -364,6 +375,9 @@ public class App extends PApplet {
      */
     public void smoothing(char[][] unsmoothed) {
         char[][] smoothed = new char[scaledHeight][scaledWidth];
+        for (char[] row : smoothed) {
+            Arrays.fill(row, ' ');
+        }
     
         for (int y = 0; y + 31 < unsmoothed[0].length; y++) { // Moving average
             int sum = 0;
@@ -533,56 +547,70 @@ public class App extends PApplet {
         Iterator<Projectile> iterator = projectiles.iterator();
         while (iterator.hasNext()) {
             Projectile projectile = iterator.next();
-            if (projectile.exploded || projectile.checkCollisionWithTerrain(projectile.rx, projectile.ry) || projectile.isOutOfBounds()) {
-                if (!projectile.isOutOfBounds()) {
-                    projectile.explode(this);
-                }
+            if (!projectile.exploded && projectile.advance()) {
+                projectile.explode();
+            }
+            projectile.drawProjectile(this);
+            if (projectile.isFinished() || (!projectile.exploded && projectile.isOutOfBounds())) {
                 iterator.remove();
-                nextTurn(); // Move turn change here
-                windRandom = random.nextInt(71) - 35;
-            } else {
-                projectile.drawProjectile(this);
+                endShot();
             }
         }
     }
 
+    /**
+     * Marks the current shot as over. The turn changes once nothing is moving any more.
+     */
+    void endShot() {
+        turnEnding = true;
+    }
+
+    /**
+     * Ends the turn once the shot is over and every tank has stopped falling, so that damage
+     * from the fall counts before the next player is picked.
+     */
+    public void updateTurn() {
+        if (tanks.isEmpty()) {
+            return; // Everyone died in the same turn, so the level is over
+        }
+        if (projectiles.isEmpty() && (currentTank.getTankHealth() <= 0 || currentTank.isOutOfBounds())) {
+            turnEnding = true; // For example, the player drove into a hole
+        }
+        if (!turnEnding || !projectiles.isEmpty()) {
+            return;
+        }
+        for (Tank tank : tanks) {
+            if (!tank.isSettled()) {
+                return;
+            }
+        }
+        turnEnding = false;
+        nextTurn();
+        windRandom = random.nextInt(71) - 35;
+    }
+
+    /**
+     * Removes dead tanks and gives the turn to the next living tank after the current one
+     */
     public void nextTurn() {
-        // Remember the score of dying tank
-        boolean currentTankDied = false;
-        if (currentTank.getTankHealth() <= 0 || currentTank.isOutOfBounds()) {
+        if (isDead(currentTank)) {
             currentTank.setScore(0); // Reset score if tank kills itself
-            currentTankDied = true;
         }
 
-        // Remove dead tanks
-        Iterator<Tank> iterator = tanks.iterator();
-        while (iterator.hasNext()) {
-            Tank tank = iterator.next();
-            if (tank.getTankHealth() <= 0 || tank.isOutOfBounds()) {
-                // Update score in tanksCopy before removal
-                for (Tank copyTank : tanksCopy) {
-                    if (copyTank.getName() == tank.getName()) {
-                        copyTank.setScore(tank.getScore());
-                        break;
-                    }
-                }
-                iterator.remove();
+        // Pick the next player before removing anyone, because removal shifts the list
+        int current = tanks.indexOf(currentTank);
+        for (int i = 1; i <= tanks.size(); i++) {
+            Tank next = tanks.get((current + i) % tanks.size());
+            if (!isDead(next)) {
+                currentTank = next;
+                break;
             }
         }
+        tanks.removeIf(App::isDead); // tanksCopy keeps the same tanks for the final scores
+    }
 
-        // Move to next alive tank
-        if (tanks.size() > 1) {
-            if (!currentTankDied) {
-                // Normal turn progression
-                currentTurnIndex = (currentTurnIndex + 1) % tanks.size();
-            } else {
-                // If current tank died, don't increment turn index
-                // This will effectively skip to the next tank in the list
-                // since the current tank was removed
-                currentTurnIndex = currentTurnIndex % tanks.size();
-            }
-            currentTank = tanks.get(currentTurnIndex);
-        }
+    private static boolean isDead(Tank tank) {
+        return tank.getTankHealth() <= 0 || tank.isOutOfBounds();
     }
 
     /**
@@ -609,12 +637,11 @@ public class App extends PApplet {
 	@Override
     public void keyPressed(KeyEvent event){
         // Ignore key presses during transitions, when game is over, or when projectile is active
-        if (isTransitioning || isGameOver || !projectiles.isEmpty()) {
+        if (isTransitioning || isGameOver || turnEnding || !projectiles.isEmpty()) {
             return;
         }
 
         int key = event.getKeyCode();
-        Tank currentTank = tanks.get(currentTurnIndex);
         
         if (key == UP) {
             currentTank.turnTurretLeft((float) 0.05);
@@ -641,9 +668,7 @@ public class App extends PApplet {
             //Decrease turret power - 36 units / sec
         }
         else if (key == 32) { // Spacebar key
-            if (currentTurnIndex < tanks.size()) {
-                currentTank.fireProjectile(windRandom); // Remove turn change from here
-            }
+            currentTank.fireProjectile(windRandom);
         }
         else if (key == 'r' || key == 'R') {
             currentTank.repair();
@@ -665,7 +690,7 @@ public class App extends PApplet {
         fill(0);
         textSize(18);
         // Player Turn
-        // currentTank = tanks.get(currentTurnIndex);
+        // currentTank = tanks.get(0);
         Character currentPlayerName = currentTank.getName();
         String currentPlayerNameString = Character.toString(currentPlayerName);
         String currentPlayer = "Player " + currentPlayerNameString + "'s turn";
@@ -835,13 +860,8 @@ public class App extends PApplet {
      * Check whether the current level has ended
      */
     public void checkLevelEnd() {
-        int aliveTanks = 0;
-        for (Tank tank : tanks) {
-            if (tank.getTankHealth() > 0) {
-                aliveTanks++;
-            }
-        }
-        if (aliveTanks <= 1 && !isLevelOver) {
+        // Dead tanks are only removed when the turn ends
+        if (tanks.size() <= 1) {
             isLevelOver = true;
         }
     }
@@ -876,8 +896,7 @@ public class App extends PApplet {
                         for (Tank tank : tanks) {
                             tank.resetStats();
                         }
-                        currentTurnIndex = 0;
-                        currentTank = tanks.get(currentTurnIndex);
+                        currentTank = tanks.get(0);
                         isLevelOver = false;
                         isTransitioning = false;
                     } else {
@@ -886,11 +905,6 @@ public class App extends PApplet {
                 }
             }
         }
-    }
-
-    public static void setLevelOver() {
-        currentTank = tanks.get(0);
-        instance.isLevelOver = true;
     }
 
     /**
@@ -909,7 +923,7 @@ public class App extends PApplet {
         for (Tank tank : tanks) {
             tank.resetStats();
         }
-        currentTank = tanks.get(currentTurnIndex);
+        currentTank = tanks.get(0);
     }
 
 
@@ -924,6 +938,7 @@ public class App extends PApplet {
             drawTerrain();
             drawTank();
             drawProjectile();
+            updateTurn();
 
             displayHUD();
 

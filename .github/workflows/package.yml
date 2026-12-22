@@ -67,9 +67,11 @@ jobs:
             /opt/tanks/bin/Tanks > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
             sleep 15
             import -window root "$RUNNER_TEMP/game.png"
+            # Copied before the kill, which can interrupt an image read and log a false error.
+            cp "$RUNNER_TEMP/game.log" "$RUNNER_TEMP/checked.log"
             kill -0 $game && kill $game'
-          cat "$RUNNER_TEMP/game.log"
-          ! grep -iE 'could not load|failed to' "$RUNNER_TEMP/game.log"
+          cat "$RUNNER_TEMP/checked.log"
+          if grep -iE 'could not load|failed to' "$RUNNER_TEMP/checked.log"; then exit 1; fi
 
       - name: Install and start the game (macOS)
         if: runner.os == 'macOS'
@@ -81,9 +83,11 @@ jobs:
           /Applications/Tanks.app/Contents/MacOS/Tanks > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
           sleep 15
           screencapture -x "$RUNNER_TEMP/game.png" || true
-          cat "$RUNNER_TEMP/game.log"
+          # Copied before the kill, which can interrupt an image read and log a false error.
+          cp "$RUNNER_TEMP/game.log" "$RUNNER_TEMP/checked.log"
+          cat "$RUNNER_TEMP/checked.log"
           kill -0 $game && kill $game
-          ! grep -iE 'could not load|failed to' "$RUNNER_TEMP/game.log"
+          if grep -iE 'could not load|failed to' "$RUNNER_TEMP/checked.log"; then exit 1; fi
 
       - name: Install and start the game (Windows)
         if: runner.os == 'Windows'

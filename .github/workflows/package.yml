@@ -1,7 +1,7 @@
 name: Package
 
-# Builds an installer on each OS, installs it, and checks that the installed game starts.
-# Pushing a tag such as v1.0.0 also publishes the installers as a GitHub release.
+# Builds a runnable download on each OS, unpacks it, and checks that the game starts.
+# Pushing a tag such as v1.0.0 also publishes the downloads as a GitHub release.
 on:
   push:
     tags: ['v*']
@@ -20,11 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows, runner: windows-latest, ext: exe }
-          - { name: mac-apple-silicon, runner: macos-latest, ext: dmg }
-          - { name: mac-intel, runner: macos-15-intel, ext: dmg }
-          # The oldest Ubuntu available, so the .deb's dependencies also resolve on newer ones.
-          - { name: linux, runner: ubuntu-22.04, ext: deb }
+          - { name: windows, runner: windows-latest, ext: zip }
+          - { name: mac-apple-silicon, runner: macos-latest, ext: zip }
+          - { name: mac-intel, runner: macos-15-intel, ext: zip }
+          - { name: linux, runner: ubuntu-22.04, ext: tar.gz }
     defaults:
       run:
         shell: bash
@@ -45,26 +44,31 @@ jobs:
             exit 1
           fi
 
-      # gnome-menus provides the system menu folder that every desktop has and this server image lacks.
-      - name: Install Linux packaging tools
+      - name: Install Linux test tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y fakeroot gnome-menus xvfb imagemagick
+        run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick
 
-      - name: Build the installer
+      - name: Build the download
         run: |
-          ./gradlew --no-daemon build installer
+          ./gradlew --no-daemon build appImage
           version=$(sed -n 's/^appVersion=//p' gradle.properties)
+          file="$PWD/dist/Tanks-$version-${{ matrix.name }}.${{ matrix.ext }}"
           mkdir dist
-          mv build/package/installer/*.${{ matrix.ext }} "dist/Tanks-$version-${{ matrix.name }}.${{ matrix.ext }}"
-          ls -l dist
+          cd build/package
+          case "$RUNNER_OS" in
+            Windows) 7z a "$(cygpath -w "$file")" Tanks ;;
+            macOS) ditto -c -k --keepParent Tanks.app "$file" ;;  # keeps the app's signature intact
+            Linux) tar -czf "$file" Tanks ;;
+          esac
+          ls -l "$file"
 
-      - name: Install and start the game (Linux)
+      - name: Unpack and start the game (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y ./dist/*.deb
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
           cd /
           xvfb-run -s '-screen 0 1280x800x24' bash -c '
-            /opt/tanks/bin/Tanks > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
+            "$RUNNER_TEMP/Tanks/bin/Tanks" > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
             sleep 15
             import -window root "$RUNNER_TEMP/game.png"
             # Copied before the kill, which can interrupt an image read and log a false error.
@@ -73,14 +77,13 @@ jobs:
           cat "$RUNNER_TEMP/checked.log"
           if grep -iE 'could not load|failed to' "$RUNNER_TEMP/checked.log"; then exit 1; fi
 
-      - name: Install and start the game (macOS)
+      - name: Unpack and start the game (macOS)
         if: runner.os == 'macOS'
         run: |
-          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" dist/*.dmg
-          cp -R "$RUNNER_TEMP/dmg/Tanks.app" /Applications/
-          codesign --verify --deep --verbose /Applications/Tanks.app
+          ditto -x -k dist/*.zip "$RUNNER_TEMP/unpacked"
+          codesign --verify --deep --verbose "$RUNNER_TEMP/unpacked/Tanks.app"
           cd /
-          /Applications/Tanks.app/Contents/MacOS/Tanks > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
+          "$RUNNER_TEMP/unpacked/Tanks.app/Contents/MacOS/Tanks" > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
           sleep 15
           screencapture -x "$RUNNER_TEMP/game.png" || true
           # Copied before the kill, which can interrupt an image read and log a false error.
@@ -89,14 +92,13 @@ jobs:
           kill -0 $game && kill $game
           if grep -iE 'could not load|failed to' "$RUNNER_TEMP/checked.log"; then exit 1; fi
 
-      - name: Install and start the game (Windows)
+      - name: Unpack and start the game (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $setup = Start-Process (Get-Item dist/*.exe) -ArgumentList '/quiet' -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          Expand-Archive (Get-Item dist/*.zip) "$env:RUNNER_TEMP\unpacked"
           Set-Location C:\
-          Start-Process "$env:LOCALAPPDATA\Tanks\Tanks.exe"
+          Start-Process "$env:RUNNER_TEMP\unpacked\Tanks\Tanks.exe"
           Start-Sleep 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -109,10 +111,11 @@ jobs:
           if ($titles -notcontains 'App') { throw 'The game window did not open' }
           Stop-Process -Name Tanks -Force
 
+      # Uploaded as is, so the download isn't a zip inside a zip. The file name becomes the artifact name.
       - uses: actions/upload-artifact@v7
         with:
-          name: Tanks-${{ matrix.name }}
           path: dist/*
+          archive: false
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()
@@ -122,7 +125,6 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    if: github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -133,7 +135,14 @@ jobs:
           pattern: Tanks-*
           path: dist
           merge-multiple: true
+          skip-decompress: true
+      # Runs on pull requests too, so a problem shows up before release day.
+      - name: Check that all four downloads are here
+        run: |
+          ls -l dist
+          [ "$(find dist -type f \( -name '*.zip' -o -name '*.tar.gz' \) | wc -l)" = 4 ]
       - name: Publish the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -194,6 +194,16 @@ public class Tank{
     }
 
     /**
+     * Moves the tank up if dirt has slid underneath it, so that it does not get buried
+     */
+    public void liftOntoGround() {
+        int column = Math.round(x);
+        if (column >= 0 && column < App.layoutScaled[0].length) {
+            y = Math.min(y, getY(column));
+        }
+    }
+
+    /**
      * Handles the tank falling due to explosion
      */
     public void tankFall() {
@@ -219,10 +229,9 @@ public class Tank{
                 }
                 isFalling = false;
                 fallSpeed = 0;
-                if (fallDueToExplosion) {
-                    fallDueToExplosion = false;
-                }
             }
+            // Also when the ground held, so that a later fall is not blamed on this explosion
+            fallDueToExplosion = false;
         }
 
         // One pixel at a time, so the tank stops on the surface instead of sinking into it

@@ -48,6 +48,10 @@ public class App extends PApplet {
      */
     public static final int imageSize = 48;
     /**
+     * Width of a tree trunk in pixels
+     */
+    private static final int TRUNK_WIDTH = 4;
+    /**
      * Variable to store config path
      */
     public String configPath;
@@ -221,9 +225,7 @@ public class App extends PApplet {
         try {
             loadJSONObject(configPath);
             obtainConfig(configPath);
-            loadLevel(layouts.get(currentLevelIndex));
-            smoothing(layoutScaled);
-            smoothing(layoutScaled);
+            buildTerrain(layouts.get(currentLevelIndex));
             putTree();
             initializeTanks();
             currentTank = tanks.get(0);
@@ -353,6 +355,22 @@ public class App extends PApplet {
     }
 
     /**
+     * Loads a level and turns its blocks into hills
+     */
+    public void buildTerrain(String layoutFile) {
+        loadLevel(layoutFile);
+        smoothing(layoutScaled);
+        smoothing(layoutScaled);
+        // smoothing() cannot reach the last 31 columns, which are off screen. Level them with
+        // the last smooth column, or their raw blocks would slide into view.
+        for (int x = scaledWidth - 31; x < scaledWidth; x++) {
+            for (int y = 0; y < scaledHeight; y++) {
+                layoutScaled[y][x] = layoutScaled[y][scaledWidth - 32];
+            }
+        }
+    }
+
+    /**
      * Finds the surface of the terrain in a column
      * @return the row of the highest terrain pixel, or the height of the map if there is none
      */
@@ -441,30 +459,36 @@ public class App extends PApplet {
      * Draws out the terrain
      */
     public void drawTerrain() {
-        for (int y = 0; y < layoutScaled[0].length; y++) {
-            for (int x = 0; x < layoutScaled.length; x++) {
-                char ch = layoutScaled[x][y];
-                if (ch == 'X') {
-                    String currentForegroundColor = foregroundColors.get(currentLevelIndex);
-                    int rgb[];
-                    rgb = PApplet.parseInt(split(currentForegroundColor, ','));
-                    fill(rgb[0], rgb[1], rgb[2]);
-                    rect(y, x, 1, HEIGHT - x);
-                    noStroke();
-                    break;
-                }
-                else if (ch == 'T') {
-                    int X = y * CELLSIZE;
-                    int Y = x * CELLHEIGHT;
-                    String currentTree = trees.get(currentLevelIndex);
+        drawTrees(); // Behind the ground, which hides the part of the trunk that is below the slope
 
-                    if (currentTree.equals("tree1.png")) {
-                        image(tree1, y - 16, x - CELLSIZE, CELLSIZE, CELLHEIGHT);
-                    } 
-                    else if (currentTree.equals("tree2.png")) {
-                        image(tree2, y - 16, x - CELLSIZE , CELLSIZE, CELLHEIGHT);
-                    }
+        int[] rgb = PApplet.parseInt(split(foregroundColors.get(currentLevelIndex), ','));
+        noStroke();
+        fill(rgb[0], rgb[1], rgb[2]);
+        for (int x = 0; x < scaledWidth; x++) {
+            int surface = surfaceAt(x);
+            if (surface < HEIGHT) {
+                rect(x, surface, 1, HEIGHT - surface);
+            }
+        }
+    }
+
+    /**
+     * Draws the trees, with the whole trunk standing in the ground
+     */
+    private void drawTrees() {
+        String name = trees.get(currentLevelIndex);
+        PImage tree = "tree1.png".equals(name) ? tree1 : "tree2.png".equals(name) ? tree2 : null;
+        if (tree == null) {
+            return;
+        }
+        for (int x = 0; x < scaledWidth; x++) {
+            int surface = surfaceAt(x);
+            if (surface > 0 && surface < scaledHeight && layoutScaled[surface - 1][x] == 'T') {
+                int base = surface;
+                for (int i = Math.max(0, x - TRUNK_WIDTH / 2); i <= Math.min(scaledWidth - 1, x + TRUNK_WIDTH / 2); i++) {
+                    base = Math.max(base, surfaceAt(i)); // The downhill side of the trunk
                 }
+                image(tree, x - CELLSIZE / 2, base + 1 - CELLHEIGHT, CELLSIZE, CELLHEIGHT);
             }
         }
     }
@@ -888,9 +912,7 @@ public class App extends PApplet {
                 if (tanks.size() <= 1) {
                     currentLevelIndex++;
                     if (currentLevelIndex < layouts.size()) {
-                        loadLevel(layouts.get(currentLevelIndex));
-                        smoothing(layoutScaled);
-                        smoothing(layoutScaled);
+                        buildTerrain(layouts.get(currentLevelIndex));
                         putTree();
                         initializeTanks();
                         for (Tank tank : tanks) {
@@ -915,9 +937,7 @@ public class App extends PApplet {
         isGameOver = false;
         isLevelOver = false;
         tanks.clear();
-        loadLevel(layouts.get(currentLevelIndex));
-        smoothing(layoutScaled);
-        smoothing(layoutScaled);
+        buildTerrain(layouts.get(currentLevelIndex));
         putTree();
         initializeTanks();
         for (Tank tank : tanks) {

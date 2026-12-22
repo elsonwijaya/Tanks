@@ -92,14 +92,17 @@ jobs:
           $setup = Start-Process (Get-Item dist/*.exe) -ArgumentList '/quiet' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
           Set-Location C:\
-          $game = Start-Process "$env:LOCALAPPDATA\Tanks\Tanks.exe" -PassThru
+          Start-Process "$env:LOCALAPPDATA\Tanks\Tanks.exe"
           Start-Sleep 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
           [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
           $image.Save("$env:RUNNER_TEMP\game.png")
-          if ($game.HasExited) { throw "The game closed by itself with exit code $($game.ExitCode)" }
+          # After a crash the launcher stays open to show an error box, so look for the game's own window.
+          $titles = (Get-Process -Name Tanks -ErrorAction SilentlyContinue).MainWindowTitle | Where-Object { $_ }
+          Write-Host "Open windows: $titles"
+          if ($titles -notcontains 'App') { throw 'The game window did not open' }
           Stop-Process -Name Tanks -Force
 
       - uses: actions/upload-artifact@v7

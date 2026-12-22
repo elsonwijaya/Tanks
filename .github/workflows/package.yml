@@ -1,0 +1,138 @@
+name: Package
+
+# Builds an installer on each OS, installs it, and checks that the installed game starts.
+# Pushing a tag such as v1.0.0 also publishes the installers as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, runner: windows-latest, ext: exe }
+          - { name: mac-apple-silicon, runner: macos-latest, ext: dmg }
+          - { name: mac-intel, runner: macos-15-intel, ext: dmg }
+          # The oldest Ubuntu available, so the .deb's dependencies also resolve on newer ones.
+          - { name: linux, runner: ubuntu-22.04, ext: deb }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Check the tag matches appVersion
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^appVersion=//p' gradle.properties)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match appVersion=$version in gradle.properties"
+            exit 1
+          fi
+
+      # gnome-menus provides the system menu folder that every desktop has and this server image lacks.
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fakeroot gnome-menus xvfb imagemagick
+
+      - name: Build the installer
+        run: |
+          ./gradlew --no-daemon build installer
+          version=$(sed -n 's/^appVersion=//p' gradle.properties)
+          mkdir dist
+          mv build/package/installer/*.${{ matrix.ext }} "dist/Tanks-$version-${{ matrix.name }}.${{ matrix.ext }}"
+          ls -l dist
+
+      - name: Install and start the game (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          cd /
+          xvfb-run -s '-screen 0 1280x800x24' bash -c '
+            /opt/tanks/bin/Tanks > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
+            sleep 15
+            import -window root "$RUNNER_TEMP/game.png"
+            kill -0 $game && kill $game'
+          cat "$RUNNER_TEMP/game.log"
+          ! grep -iE 'could not load|failed to' "$RUNNER_TEMP/game.log"
+
+      - name: Install and start the game (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" dist/*.dmg
+          cp -R "$RUNNER_TEMP/dmg/Tanks.app" /Applications/
+          codesign --verify --deep --verbose /Applications/Tanks.app
+          cd /
+          /Applications/Tanks.app/Contents/MacOS/Tanks > "$RUNNER_TEMP/game.log" 2>&1 & game=$!
+          sleep 15
+          screencapture -x "$RUNNER_TEMP/game.png" || true
+          cat "$RUNNER_TEMP/game.log"
+          kill -0 $game && kill $game
+          ! grep -iE 'could not load|failed to' "$RUNNER_TEMP/game.log"
+
+      - name: Install and start the game (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Start-Process (Get-Item dist/*.exe) -ArgumentList '/quiet' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          Set-Location C:\
+          $game = Start-Process "$env:LOCALAPPDATA\Tanks\Tanks.exe" -PassThru
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+          $image.Save("$env:RUNNER_TEMP\game.png")
+          if ($game.HasExited) { throw "The game closed by itself with exit code $($game.ExitCode)" }
+          Stop-Process -Name Tanks -Force
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Tanks-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshot-${{ matrix.name }}
+          path: ${{ runner.temp }}/game.png
+          if-no-files-found: ignore
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Tanks-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+          fi

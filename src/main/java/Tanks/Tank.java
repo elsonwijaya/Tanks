@@ -1,6 +1,5 @@
 package Tanks;
 
-import org.checkerframework.checker.units.qual.A;
 import processing.core.PApplet;
 import processing.core.PImage;
 import processing.data.JSONArray;
@@ -41,6 +40,9 @@ public class Tank{
     public static final int FPS = 30;
     public static final int TANKWIDTH = 20;
     public static final float TANKHEIGHT = CELLHEIGHT / 8;
+    /** Furthest positions at which the whole body is still on screen */
+    public static final int MIN_X = CELLSIZE / 5;
+    public static final int MAX_X = WIDTH - TANKWIDTH + CELLSIZE / 5;
 
 
 
@@ -118,8 +120,7 @@ public class Tank{
     public void display(PApplet p) {
         p.fill(color[0], color[1], color[2]);
 
-        startingPositionX = x - (CELLSIZE / 5);
-        startingPositionY =  y + 24;
+        updateBodyPosition();
         p.rect(startingPositionX, startingPositionY, TANKWIDTH, TANKHEIGHT); // Tank Body
         
         float secondBodyX = startingPositionX + 3; 
@@ -136,6 +137,35 @@ public class Tank{
         p.noStroke();
 
         tankFall();
+    }
+
+    /**
+     * Works out where the body is drawn from the position of the tank
+     */
+    private void updateBodyPosition() {
+        startingPositionX = x - (CELLSIZE / 5);
+        startingPositionY = y + 24;
+    }
+
+    /**
+     * Distance from a point to the closest part of the tank's body
+     * @return 0 if the point is inside the body
+     */
+    public float distanceTo(float pointX, float pointY) {
+        updateBodyPosition();
+        float left = startingPositionX;
+        float top = startingPositionY - 3; // The second body sits 3 pixels higher
+        float dx = Math.max(0, Math.max(left - pointX, pointX - (left + TANKWIDTH)));
+        float dy = Math.max(0, Math.max(top - pointY, pointY - (startingPositionY + TANKHEIGHT)));
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    /**
+     * Checks whether the tank has stopped moving, so that the turn can change
+     * @return true if the tank is on the ground, dead or off the map
+     */
+    public boolean isSettled() {
+        return health <= 0 || isOutOfBounds() || (isOnGround() && !isFalling);
     }
 
     /**
@@ -195,8 +225,9 @@ public class Tank{
             }
         }
 
-        if (isFalling) {
-            y += fallSpeed;
+        // One pixel at a time, so the tank stops on the surface instead of sinking into it
+        for (int i = 0; isFalling && i < fallSpeed && !isOnGround(); i++) {
+            y++;
         }
     }
 
@@ -235,27 +266,29 @@ public class Tank{
 
 
     /**
+     * Moves the tank sideways and uses fuel. The tank stops at the edge of the screen, for free.
+     */
+    private void move(float distance) {
+        float newX = Math.max(MIN_X, Math.min(MAX_X, x + distance));
+        if (fuel > 0 && newX != x) {
+            x = newX;
+            y = getY(Math.round(x));
+            fuel -= Math.abs(speed);
+        }
+    }
+
+    /**
      * Moves the tank left when the correct keypress is detected
      */
     public void moveLeft() {
-        if (fuel > 0) {
-            x -= speed;
-            y = getY((int) x);
-            
-            fuel -= Math.abs(speed);
-        }
+        move(-speed);
     }
 
     /**
      * Moves the tank right when the correct keypress is detected
      */
     public void moveRight() {
-        if (fuel > 0) {
-            x += speed;
-            y = getY((int) x);
-            
-            fuel -= Math.abs(speed);
-        }
+        move(speed);
     }
 
     /**
@@ -263,14 +296,7 @@ public class Tank{
      * @param x, x coordinate of the tank
      */
     public float getY(int x) {
-        int height = 0;
-        for (int i = 0; i < HEIGHT; i++) {
-            if (App.layoutScaled[i][x] == 'X') {
-                height = i;
-                break;
-            }
-        }
-        return height - CELLHEIGHT;
+        return App.surfaceAt(x) - CELLHEIGHT;
     }
 
     /**

@@ -1,7 +1,6 @@
 package Tanks;
 
 import processing.core.PApplet;
-import java.util.Arrays;
 
 public class Projectile{
 
@@ -39,7 +38,18 @@ public class Projectile{
     protected float speedProjectile; //speed of the projectile
     protected float gravity = (float) 0.12; // external factor gravity
     protected int explosionRadius = 30; // explosion radius
-    protected boolean exploded = false; // check whether the projectile has hit a terrain and exploded
+    protected boolean exploded = false; // check whether the projectile has hit something and exploded
+    protected boolean clearOfOwner = false; // a shell cannot hit its owner until it has left the owner's tank
+    protected int explosionFrame = 0; // frames of the explosion animation already drawn
+
+    /** Damage dealt by a direct hit. It falls to 0 at the edge of the explosion. */
+    public static final int MAX_DAMAGE = 60;
+    /** How close the centre of the shell has to get to a tank to hit it. */
+    public static final float SHELL_RADIUS = 3;
+    /** How long the explosion stays on screen, in frames. */
+    public static final int EXPLOSION_FRAMES = 10;
+    /** How far past the crater the rim is rounded off, in pixels. */
+    private static final int RIM = 8;
     
     /**
      * The constructor of the Projectile Class
@@ -65,22 +75,58 @@ public class Projectile{
     }
 
     /**
-     * Draws out the projectile
+     * Draws the projectile, or its explosion once it has hit something
      * @param p, App.java
      */
     public void drawProjectile(App p) {
-        if (!exploded) {
-            dy -= gravity;
-            dx += wind * 0.001;
-            rx += dx;
-            ry -= dy;
+        if (exploded) {
+            explosionFrame++;
+            int radius = Math.min(explosionRadius, explosionRadius * explosionFrame * 2 / EXPLOSION_FRAMES);
+            drawExplosion(p, (int) rx, (int) ry, radius);
+        } else {
             p.fill(color[0], color[1], color[2]);
             p.ellipse(rx, ry, 10, 10);
-        
-            if (checkCollisionWithTerrain(rx, ry)) {
-                explode(p);
+        }
+    }
+
+    /**
+     * Moves the projectile by one frame. The path is checked one pixel at a time, so a fast
+     * shell cannot skip over a tank or a thin piece of terrain.
+     * @return true if the projectile hit terrain or a tank. The caller then calls explode() once.
+     */
+    public boolean advance() {
+        dy -= gravity;
+        dx += wind * 0.001;
+        int steps = Math.max(1, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
+        for (int i = 0; i < steps; i++) {
+            rx += dx / steps;
+            ry -= dy / steps;
+            if (checkCollisionWithTerrain(rx, ry) || checkCollisionWithTank()) {
+                return true;
             }
         }
+        return false;
+    }
+
+    /**
+     * Detect whether the projectile is touching a tank
+     * @return true if it is touching a tank that it is allowed to hit
+     */
+    public boolean checkCollisionWithTank() {
+        if (!clearOfOwner && (owner == null || owner.distanceTo(rx, ry) > SHELL_RADIUS)) {
+            clearOfOwner = true;
+        }
+        for (Tank tank : App.tanks) {
+            if ((tank != owner || clearOfOwner) && tank.distanceTo(rx, ry) <= SHELL_RADIUS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return true once the explosion has been on screen for long enough */
+    public boolean isFinished() {
+        return explosionFrame >= EXPLOSION_FRAMES;
     }
 
     /**
@@ -105,28 +151,26 @@ public class Projectile{
      * @param explosionRadius, explosion radius
      */
     public void drawExplosion(App p, int rx, int ry, int explosionRadius) {
-        p.fill(255, 255, 0); //yellow
-        p.ellipse(rx, ry, (explosionRadius - 24) * 2, (explosionRadius - 24) * 2);
-
-        p.fill(255, 165, 0); //orange
-        p.ellipse(rx, ry, (explosionRadius - 15) * 2, (explosionRadius - 15) * 2);
-
+        // Largest circle first, so that the smaller ones stay visible on top of it
         p.fill(255, 0, 0); //red
         p.ellipse(rx, ry, explosionRadius * 2, explosionRadius * 2);
+
+        p.fill(255, 165, 0); //orange
+        p.ellipse(rx, ry, explosionRadius, explosionRadius);
+
+        p.fill(255, 255, 0); //yellow
+        p.ellipse(rx, ry, explosionRadius * 0.4f, explosionRadius * 0.4f);
     }
 
     /**
      * Handles damage to tanks due to projectile explosion
      */
     public void damage() {
-        boolean otherTanksAlive = false;
         for (Tank tank : App.tanks) {
-            float tankX = tank.startingPositionX + ((CELLSIZE / 5) / 2);
-            float tankY = tank.startingPositionY;
-            float distance = (float) Math.sqrt(Math.pow(rx - tankX, 2) + Math.pow(ry - tankY, 2));
+            float distance = tank.distanceTo(rx, ry);
 
             if (distance <= explosionRadius) {
-                float damage = 2 * (explosionRadius - distance);
+                float damage = MAX_DAMAGE * (1 - distance / explosionRadius);
                 int newHealth = Math.max(0, tank.getTankHealth() - (int) damage);
                 int actualDamage = tank.getTankHealth() - newHealth;
                 tank.setTankHealth(newHealth);
@@ -136,107 +180,71 @@ public class Projectile{
                 }
                 tank.fallExplosion();
             }
-            // Check if there are any other tanks still alive
-            if (tank != owner && tank.getTankHealth() > 0) {
-                otherTanksAlive = true;
-            }
-        }
-
-        // Only end level if no other tanks are alive
-        if (!otherTanksAlive) {
-            App.setLevelOver();
         }
     }
     
     /**
-     * Handles destroying the terrain due to projectile explosion 
+     * Digs a round crater, lets the terrain above it drop, and rounds off the rim
      */
     public void destroyTerrain() {
-        char[][] tempBuffer = new char[App.layoutScaled.length][App.layoutScaled[0].length];
-        for (int i = 0; i < App.layoutScaled.length; i++) {
-            tempBuffer[i] = Arrays.copyOf(App.layoutScaled[i], App.layoutScaled[i].length);
+        char[][] map = App.layoutScaled;
+        int width = map[0].length;
+        int centreX = Math.round(rx);
+        int centreY = Math.round(ry);
+
+        // Remove a circle. No randomness here: every column drops on its own, so random
+        // gaps along the edge turn into spikes on the surface.
+        for (int x = Math.max(0, centreX - explosionRadius); x <= Math.min(width - 1, centreX + explosionRadius); x++) {
+            int dx = x - centreX;
+            int half = (int) Math.round(Math.sqrt(explosionRadius * explosionRadius - dx * dx));
+            for (int y = Math.max(0, centreY - half); y <= Math.min(map.length - 1, centreY + half); y++) {
+                map[y][x] = ' ';
+            }
+            dropColumn(x);
         }
 
-        // Create smoother circular destruction using finer angle steps
-        for (float angle = 0; angle < 2 * Math.PI; angle += 0.05) {
-            for (float r = 0; r <= explosionRadius; r += 0.25) {
-                int x = Math.round(rx + r * (float)Math.cos(angle));
-                int y = Math.round(ry + r * (float)Math.sin(angle));
+        roundRim(Math.max(0, centreX - explosionRadius - RIM), Math.min(width - 1, centreX + explosionRadius + RIM));
+        handleTrees(0, width - 1, 0, map.length - 1);
+    }
 
-                // Add slight randomness at explosion edge for natural look
-                float distFromCenter = PApplet.dist(rx, ry, x, y);
-                if (x >= 0 && x < App.layoutScaled[0].length &&
-                        y >= 0 && y < App.layoutScaled.length) {
-                    if (distFromCenter < explosionRadius - 2) {
-                        tempBuffer[y][x] = ' ';
-                    }
-                    else if (distFromCenter <= explosionRadius) {
-                        // Smoother edge transition
-                        if (Math.random() > (distFromCenter - (explosionRadius - 2)) / 2) {
-                            tempBuffer[y][x] = ' ';
-                        }
-                    }
-                }
+    /**
+     * Lets everything in a column fall down until there are no gaps left
+     */
+    private void dropColumn(int x) {
+        char[][] map = App.layoutScaled;
+        int bottom = map.length - 1;
+        for (int y = map.length - 1; y >= 0; y--) {
+            char ch = map[y][x];
+            if (ch != ' ') {
+                map[y][x] = ' ';
+                map[bottom--][x] = ch;
             }
         }
+    }
 
-        // Secondary pass to smooth jagged edges
-        char[][] smoothedBuffer = new char[App.layoutScaled.length][App.layoutScaled[0].length];
-        for (int i = 0; i < App.layoutScaled.length; i++) {
-            smoothedBuffer[i] = Arrays.copyOf(tempBuffer[i], tempBuffer[i].length);
+    /**
+     * Rounds off sharp edges by averaging the surface height over neighbouring columns.
+     * It only ever removes terrain, so it cannot bury a tank.
+     */
+    private void roundRim(int minX, int maxX) {
+        char[][] map = App.layoutScaled;
+        int width = map[0].length;
+        int reach = RIM / 2;
+        int[] surface = new int[width];
+        for (int x = Math.max(0, minX - reach); x <= Math.min(width - 1, maxX + reach); x++) {
+            surface[x] = App.surfaceAt(x);
         }
-
-        // Smooth edges using 3x3 window
-        for (int y = 1; y < App.layoutScaled.length - 1; y++) {
-            for (int x = 1; x < App.layoutScaled[0].length - 1; x++) {
-                int emptyCount = 0;
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        if (tempBuffer[y + dy][x + dx] == ' ') {
-                            emptyCount++;
-                        }
-                    }
-                }
-                if (emptyCount >= 6) {  // If majority of neighbors are empty
-                    smoothedBuffer[y][x] = ' ';
-                }
+        for (int x = minX; x <= maxX; x++) {
+            int sum = 0;
+            int count = 0;
+            for (int i = Math.max(0, x - reach); i <= Math.min(width - 1, x + reach); i++) {
+                sum += surface[i];
+                count++;
+            }
+            for (int y = surface[x]; y < Math.min(map.length, sum / count); y++) {
+                map[y][x] = ' ';
             }
         }
-
-        // Copy smoothed changes back
-        for (int i = 0; i < App.layoutScaled.length; i++) {
-            for (int j = 0; j < App.layoutScaled[0].length; j++) {
-                App.layoutScaled[i][j] = smoothedBuffer[i][j];
-            }
-        }
-
-        // Handle terrain falling after destruction
-        boolean changed;
-        do {
-            changed = false;
-            for (int x = 0; x < App.layoutScaled[0].length; x++) {
-                int emptySpaceY = -1;
-                for (int y = App.layoutScaled.length - 1; y >= 0; y--) {
-                    if (App.layoutScaled[y][x] == ' ') {
-                        emptySpaceY = y;
-                        break;
-                    }
-                }
-
-                if (emptySpaceY != -1) {
-                    for (int y = emptySpaceY - 1; y >= 0; y--) {
-                        if (App.layoutScaled[y][x] != ' ') {
-                            App.layoutScaled[emptySpaceY][x] = App.layoutScaled[y][x];
-                            App.layoutScaled[y][x] = ' ';
-                            emptySpaceY--;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        } while (changed);
-
-        handleTrees(0, App.layoutScaled[0].length - 1, 0, App.layoutScaled.length - 1);
     }
 
     private void handleTrees(int minX, int maxX, int minY, int maxY) {
@@ -276,11 +284,13 @@ public class Projectile{
     }
 
     /**
-     * Handles everything that happens if a projectile explodes (change terrain, deal damage, draw out animation)
+     * Applies the explosion to tanks and terrain. Does nothing if it has already exploded.
      */
-    public void explode(App p) {
+    public void explode() {
+        if (exploded) {
+            return;
+        }
         exploded = true;
-        drawExplosion(p, (int) rx, (int) ry, explosionRadius);
         damage();
         destroyTerrain();
     }

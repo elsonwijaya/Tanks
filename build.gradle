@@ -54,51 +54,34 @@ def packageInput = tasks.register('packageInput', Sync) {
     into layout.buildDirectory.dir('package-input')
 }
 
-def registerJpackage = { String taskName, String about, String type, List<String> extraArgs ->
-    tasks.register(taskName, Exec) {
-        group = 'distribution'
-        description = about
-        dependsOn packageInput
+tasks.register('appImage', Exec) {
+    group = 'distribution'
+    description = 'Builds a runnable Tanks folder with its own Java.'
+    dependsOn packageInput
 
-        def input = layout.buildDirectory.dir('package-input').get().asFile
-        def output = layout.buildDirectory.dir("package/$taskName").get().asFile
-        inputs.dir input
-        inputs.property 'version', project.version.toString()
-        outputs.dir output
+    def input = layout.buildDirectory.dir('package-input').get().asFile
+    def output = layout.buildDirectory.dir('package').get().asFile
+    inputs.dir input
+    inputs.property 'version', project.version.toString()
+    outputs.dir output
 
-        def javaHome = javaToolchains.launcherFor(java.toolchain).get().metadata.installationPath
-        def tool = javaHome.file(os.windows ? 'bin/jpackage.exe' : 'bin/jpackage').asFile
+    def javaHome = javaToolchains.launcherFor(java.toolchain).get().metadata.installationPath
+    def tool = javaHome.file(os.windows ? 'bin/jpackage.exe' : 'bin/jpackage').asFile
+    def macArgs = os.macOsX ? ['--mac-package-identifier', 'io.github.elsonwijaya.tanks'] : []
 
-        // jpackage refuses to overwrite an existing app folder.
-        doFirst { output.deleteDir() }
-        commandLine([
-            tool, '--type', type,
-            '--name', 'Tanks',
-            '--app-version', project.version,
-            '--vendor', 'Elson Wijaya',
-            '--description', 'Turn-based tank artillery game',
-            '--input', input,
-            '--dest', output,
-            '--main-jar', jar.archiveFileName.get(),
-            '--main-class', application.mainClass.get(),
-            '--add-modules', 'java.desktop,java.management,java.sql',
-            '--jlink-options', '--strip-debug --no-header-files --no-man-pages --compress=zip-6',
-        ] + extraArgs)
-    }
-}
-
-def macArgs = os.macOsX ? ['--mac-package-identifier', 'io.github.elsonwijaya.tanks'] : []
-
-registerJpackage('appImage', 'Builds a runnable Tanks folder with its own Java, without an installer.', 'app-image', macArgs)
-
-if (os.windows) {
-    // The upgrade UUID must never change: it is how a new installer replaces the old version.
-    registerJpackage('installer', 'Builds the Windows installer (needs WiX 3).', 'exe', [
-        '--win-per-user-install', '--win-dir-chooser', '--win-menu', '--win-menu-group', 'Tanks', '--win-shortcut',
-        '--win-upgrade-uuid', '7c0ddc0e-6b8f-4d0b-9a52-5b1b1c1f7a34'])
-} else if (os.macOsX) {
-    registerJpackage('installer', 'Builds the macOS disk image.', 'dmg', macArgs)
-} else {
-    registerJpackage('installer', 'Builds the Debian/Ubuntu package (needs fakeroot).', 'deb', [
-        '--linux-shortcut', '--linux-menu-group', 'Game'])
+    // jpackage refuses to overwrite an existing app folder.
+    doFirst { output.deleteDir() }
+    commandLine([
+        tool, '--type', 'app-image',
+        '--name', 'Tanks',
+        '--app-version', project.version,
+        '--vendor', 'Elson Wijaya',
+        '--description', 'Turn-based tank artillery game',
+        '--input', input,
+        '--dest', output,
+        '--main-jar', jar.archiveFileName.get(),
+        '--main-class', application.mainClass.get(),
+        '--add-modules', 'java.desktop,java.management,java.sql',
+        '--jlink-options', '--strip-debug --no-header-files --no-man-pages --compress=zip-6',
+    ] + macArgs)
 }
